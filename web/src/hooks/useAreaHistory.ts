@@ -22,7 +22,7 @@ function fetchHistory(days: number) {
   return promise;
 }
 
-/** Server-sampled (every 5 min) svitlobot shares for the last `days` */
+/** Server-sampled (every 5 min) SvitloBot shares for the last `days` */
 export function useAreaHistory(days: number) {
   const [history, setHistory] = useState<{ days: number; data: AreaHistory } | null>(null);
   const [error, setError] = useState<string | null>(null);

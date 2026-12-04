@@ -8,16 +8,20 @@ export interface AreaStat {
   noData: number;
   /** Share of points with power among those reporting on/off, 0–1 */
   onShare: number | null;
+  /** Too few points in the zone: SvitloBot gives no numbers */
+  tooFew?: boolean;
 }
 
 export interface AreaStats {
   updatedAt: number;
+  /** SvitloBot is hiding statuses for now (e.g. during an attack) */
+  held?: boolean;
   areas: AreaStat[];
 }
 
 const REFRESH_MS = 2 * 60_000;
 
-/** Live svitlobot.in.ua stats for Osokorky and Kyiv, refreshed every 2 minutes */
+/** Live SvitloBot zone stats (Патріотика, Осокорки, Київ), refreshed every 2 minutes */
 export function useAreaStats() {
   const [stats, setStats] = useState<AreaStats | null>(null);
   const [error, setError] = useState<string | null>(null);

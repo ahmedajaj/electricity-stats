@@ -1,92 +1,72 @@
-// Live on/off share for our housing complex, the Osokorky area and whole Kyiv, from the public
-// svitlobot.in.ua map feed (the one https://svitlobot.in.ua/map uses).
-// Undocumented API: keep polling gentle (cached here for 2 minutes).
+// Live on/off counts for our housing complex, the Osokorky area and whole Kyiv from SvitloBot's
+// aggregated zones API (a key they issued for this site: https://svitlobot.in.ua/api).
+// Allowed at most once a minute; responses are cached for 2 minutes, failures for 1.
 
-const FEED_URL = 'https://api.svitlobot.in.ua/website/getChannelsForMap';
+const ZONES_URL = 'https://api.svitlobot.in.ua/v1/zones';
 const CACHE_MS = 2 * 60 * 1000;
+const RETRY_MS = 60 * 1000;
 
-// Hand-drawn outline of south Pozniaky / Osokorky (lat, lng)
-const OSOKORKY = [
-    [50.40029, 30.61470], [50.40015, 30.62656], [50.40217, 30.63095], [50.40289, 30.63447],
-    [50.40246, 30.64194], [50.40130, 30.64853], [50.39986, 30.65292], [50.39639, 30.65688],
-    [50.39176, 30.65885], [50.38801, 30.65600], [50.38483, 30.64853], [50.38165, 30.63974],
-    [50.38107, 30.63227], [50.38194, 30.62217], [50.38541, 30.61118], [50.38859, 30.60459],
-    [50.39205, 30.60174], [50.39610, 30.60459], [50.39870, 30.60899],
-];
-
-// ЖК Патріотика: Русової 1–7А, Гмирі 8Б–18, Чавдар 8–38Б, Ващенка 1–3 (lat, lng)
-const PATRIOTYKA = [
-    [50.39310, 30.62620], [50.39310, 30.63090], [50.39130, 30.63160], [50.38800, 30.62990],
-    [50.38660, 30.62750], [50.38660, 30.62600], [50.38840, 30.62320], [50.39090, 30.62260],
-];
-
+// Our ids and names, in display order; `zone` is SvitloBot's id
 const AREAS = [
-    { id: 'patriotyka', name: 'Патріотика', match: p => insidePolygon(p.lat, p.lng, PATRIOTYKA) },
-    { id: 'osokorky', name: 'Осокорки', match: p => insidePolygon(p.lat, p.lng, OSOKORKY) },
-    // Points named "Київ -> …" are the city itself (suburbs like Бровари have their own prefix)
-    { id: 'kyiv', name: 'Київ', match: p => p.name.startsWith('Київ ->') },
+    { id: 'patriotyka', zone: 'patriotika', name: 'Патріотика' },
+    { id: 'osokorky', zone: 'osokorky', name: 'Осокорки' },
+    { id: 'kyiv', zone: 'kyiv', name: 'Київ' },
 ];
 
-function insidePolygon(lat, lng, poly) {
-    let inside = false;
-    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-        const [y1, x1] = poly[i];
-        const [y2, x2] = poly[j];
-        if ((y1 > lat) !== (y2 > lat) && lng < x1 + ((lat - y1) * (x2 - x1)) / (y2 - y1)) inside = !inside;
+function toArea(area, zones) {
+    const z = zones.find(x => x.id === area.zone);
+    // Too few points in the zone (or zone missing): SvitloBot gives no numbers
+    if (!z || z.too_few || typeof z.on !== 'number' || typeof z.off !== 'number') {
+        return { id: area.id, name: area.name, on: 0, off: 0, noData: 0, onShare: null, tooFew: true };
     }
-    return inside;
-}
-
-/** Feed lines: fields separated by ";&&&;" — [1] status (1 on, 2 off, 3/4 no data), [3] name, [6] lat, [7] lng */
-function parseFeed(text) {
-    const points = [];
-    for (const line of text.split('\n')) {
-        const f = line.split(';&&&;');
-        if (f.length !== 12) continue;
-        const point = {
-            status: Number(f[1]),
-            name: f[3].trim(),
-            lat: Number(f[6]),
-            lng: Number(f[7]),
-        };
-        if (Number.isFinite(point.lat) && Number.isFinite(point.lng)) points.push(point);
-    }
-    return points;
-}
-
-function summarize(area, points) {
-    const inArea = points.filter(area.match);
-    const on = inArea.filter(p => p.status === 1);
-    const off = inArea.filter(p => p.status === 2);
-    const known = on.length + off.length;
+    const known = z.on + z.off;
     return {
         id: area.id,
         name: area.name,
-        on: on.length,
-        off: off.length,
-        noData: inArea.length - known,
-        onShare: known ? on.length / known : null,
+        on: z.on,
+        off: z.off,
+        noData: z.no_data ?? 0,
+        onShare: known ? z.on / known : null,
     };
 }
 
 let cache = null;
 let cacheTime = 0;
+let failure = null;
+let failureTime = 0;
 
+/**
+ * { updatedAt, held, areas }. When `held` is true SvitloBot is hiding statuses (e.g. during an attack):
+ * areas carry no numbers and nothing should be recorded or shown.
+ */
 async function getAreaStats() {
     if (cache && Date.now() - cacheTime < CACHE_MS) return cache;
+    if (failure && Date.now() - failureTime < RETRY_MS) throw failure;
 
-    const res = await fetch(FEED_URL, {
-        headers: { 'User-Agent': 'electricity-stats (rusovoi 7a)', Referer: 'https://svitlobot.in.ua/map' },
-        signal: AbortSignal.timeout(20_000),
-    });
-    if (!res.ok) throw new Error(`svitlobot HTTP ${res.status}`);
-    const points = parseFeed(await res.text());
-    if (points.length === 0) throw new Error('svitlobot feed is empty or changed format');
+    const key = process.env.SVITLOBOT_API_KEY;
+    if (!key) throw new Error('SVITLOBOT_API_KEY is not set in data/.env');
 
-    const now = Date.now();
-    cache = { updatedAt: now, areas: AREAS.map(a => summarize(a, points)) };
-    cacheTime = now;
-    return cache;
+    try {
+        const res = await fetch(ZONES_URL, {
+            headers: { 'X-Api-Key': key, 'User-Agent': 'electricity-stats (rusovoi 7a)' },
+            signal: AbortSignal.timeout(20_000),
+        });
+        if (!res.ok) throw new Error(`svitlobot HTTP ${res.status}`);
+        const data = await res.json();
+        if (!Array.isArray(data.zones)) throw new Error('svitlobot response has no zones');
+
+        const updatedAt = Date.parse(data.updated_at) || Date.now();
+        cache = data.held
+            ? { updatedAt, held: true, areas: AREAS.map(a => ({ id: a.id, name: a.name, on: 0, off: 0, noData: 0, onShare: null })) }
+            : { updatedAt, held: false, areas: AREAS.map(a => toArea(a, data.zones)) };
+        cacheTime = Date.now();
+        failure = null;
+        return cache;
+    } catch (error) {
+        failure = error;
+        failureTime = Date.now();
+        throw error;
+    }
 }
 
 module.exports = { getAreaStats };

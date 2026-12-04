@@ -19,14 +19,14 @@ function tone(share: number) {
   return 'text-rose-600';
 }
 
-/** Live share of svitlobot.in.ua points with power: our complex, our area and the whole city */
+/** Live share of SvitloBot points with power: our complex, our area and the whole city */
 export function AreaStats({ stats, error, periods }: { stats: AreaStatsData | null; error: string | null; periods: Period[] }) {
   const [showHistory, setShowHistory] = useState(false);
   const { history } = useAreaHistory(1 + TYPICAL_DAYS);
 
   if (!stats) {
     return error ? (
-      <div className="card text-sm text-slate-600">Не вдалося завантажити дані svitlobot.in.ua</div>
+      <div className="card text-sm text-slate-600">Не вдалося завантажити дані СвітлоБота</div>
     ) : (
       <div className="card h-28 animate-pulse" aria-label="Завантаження" />
     );
@@ -34,6 +34,11 @@ export function AreaStats({ stats, error, periods }: { stats: AreaStatsData | nu
 
   return (
     <div className="card py-4 md:py-5">
+      {stats.held && (
+        <div className="inset px-4 py-3 mb-3 text-sm text-slate-700">
+          СвітлоБот тимчасово приховує статуси точок (наприклад, під час атаки). Цифри з’являться, щойно їх знову покажуть.
+        </div>
+      )}
       <div className="grid gap-3 md:grid-cols-3">
         {stats.areas.map(a => (
           <AreaRow key={a.id} area={a} updatedAt={stats.updatedAt} comparison={a.id === 'kyiv' && history ? compareWithPast(history, a.id, stats.updatedAt) : null} />
@@ -52,9 +57,9 @@ export function AreaStats({ stats, error, periods }: { stats: AreaStatsData | nu
         </button>
         <span className="flex items-center gap-1.5">
           <Radio className="w-3.5 h-3.5 text-emerald-500" />
-          Частка точок зі світлом ·{' '}
+          Частка точок зі світлом · Дані —{' '}
           <a className="underline underline-offset-2 hover:text-slate-900" href="https://svitlobot.in.ua/map" target="_blank" rel="noreferrer">
-            svitlobot.in.ua
+            СвітлоБот
           </a>{' '}
           · {fmtTime(stats.updatedAt)}
         </span>
@@ -100,6 +105,7 @@ function AreaRow({ area, updatedAt, comparison }: { area: AreaStat; updatedAt: n
           </span>
         </div>
       )}
+      {area.tooFew && <div className="mt-1.5 text-xs text-slate-500">Замало точок у зоні, СвітлоБот не показує цифри</div>}
       {share != null && comparison && <PastComparison share={share} c={comparison} at={updatedAt} />}
     </div>
   );

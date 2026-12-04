@@ -1,4 +1,4 @@
-// svitlobot keeps no history, so the server samples the area on/off shares itself every 5 minutes
+// SvitloBot's zones API gives only the current counts, so the server samples the area on/off shares itself every 5 minutes
 // and keeps the last 30 days in data/area-history.json.
 
 const fs = require('fs');
@@ -32,6 +32,9 @@ function save() {
 async function sample() {
     try {
         const stats = await getAreaStats();
+        // SvitloBot is hiding statuses: skip this sample rather than record stale numbers
+        if (stats.held) return;
+        if (stats.updatedAt <= (history.rows[history.rows.length - 1]?.[0] ?? 0)) return;
         const ids = stats.areas.map(a => a.id);
         // Area list changed: re-map old rows so their columns line up with the new ids
         if (ids.join() !== history.ids.join()) {
